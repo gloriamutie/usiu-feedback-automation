@@ -12,7 +12,3 @@ public class SurveyServiceApplication {
     }
 }
 
-//docker compose --profile mail ps mailpit - status
-// docker compose --profile mail up -d --wait mailpit
-
-// isaacoteyo@jkuat.ac.ke
