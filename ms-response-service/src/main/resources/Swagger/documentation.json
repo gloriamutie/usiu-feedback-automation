@@ -1,0 +1,616 @@
+{
+  "title": "USIU-Africa Public Response API",
+  "description": "Response-service (default port 8082). Frontend flow: extract raw token from /survey/{token} email URL \u2192 GET the definition \u2192 render all question types \u2192 POST answers with returned question IDs \u2192 display the success message. Tokens are case-sensitive bearer values; do not hash them in the browser, log them, or use recipient email/IDs. Respondent definitions are always fetched from survey-service (SURVEY_SERVICE_BASE_URL, default http://localhost:8081). Error bodies use application/problem+json; handle by HTTP status rather than parsing detail text. APIs and errors are non-cacheable. Authentication/authorization and CORS configuration remain outside this implementation; use a same-origin development proxy for a separate frontend origin.",
+  "schemas": {
+    "QuestionDefinition": {
+      "id": "Backend UUID. Omit on create/new draft questions; retain returned IDs for updates, always after publication.",
+      "text": "Required nonblank question text.",
+      "type": "Determines answer type and conditional configuration requirements.",
+      "required": "If true, a submission must contain a nonempty answer; false boolean and numeric zero are supplied values.",
+      "order": "Display order supplied by the survey author. Returned list order is preserved; use this field for intentional display sorting.",
+      "options": "Nonempty nonblank strings required for SINGLE_CHOICE/MULTIPLE_CHOICE. Submitted choices must match exactly, case-sensitive.",
+      "minRating": "Integer lower bound required for RATING, strictly less than maxRating; answer bound is inclusive.",
+      "maxRating": "Integer upper bound required for RATING; answer bound is inclusive."
+    },
+    "SurveySettingsDto": {
+      "anonymous": "For anonymous surveys, final answer documents contain no recipient identity/fingerprint. Default false. See PRIVACY.md for timing/free-text limits.",
+      "allowMultipleResponses": "False prevents a second response per invitation. Default false.",
+      "showThankYouMessage": "Use the configured nonblank thankYouMessage when true; otherwise return the default thank-you text. Default false.",
+      "thankYouMessage": "Optional custom acknowledgement text."
+    },
+    "SubmissionRequest": {
+      "answers": "Required array. May be empty only when no required question is missing. Send each questionId at most once."
+    },
+    "AnswerRequest": {
+      "questionId": "Exact backend-generated UUID from the GET definition; never use question text, display position, or a new client-generated ID."
+    },
+    "SubmissionResponse": {
+      "success": "True only after answers have committed to MongoDB. Completion callback can still be pending.",
+      "message": "Display this acknowledgement to the respondent; custom enabled message or default thank-you text."
+    },
+    "PublicSurveyResponse": {
+      "surveyId": "Survey identifier for presentation; submissions are authorized using the token, not this ID.",
+      "questions": "Render these definitions and preserve their IDs unchanged when submitting.",
+      "settings": "Display/response policy. Anonymous responses contain no recipient identity in final stored answers."
+    }
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/v1/public/surveys/{token}",
+      "operationId": "getPublicSurvey",
+      "summary": "Load an invited survey",
+      "description": "Take the raw token from the email URL and pass it unchanged. Response-service validates it with survey-service on every request. Render questions using their returned UUIDs and type/options/rating bounds; do not generate your own IDs. No recipient identity or invitation hash is returned. Token-based responses have Cache-Control: no-store. A 409 means an answer has already been submitted and further access is not allowed for this invitation.",
+      "tag": "Public respondent workflow",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Public survey definition. Types are TEXT, TEXTAREA, SINGLE_CHOICE, MULTIPLE_CHOICE, RATING, YES_NO.",
+          "examples": {
+            "survey": {
+              "surveyId": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              }
+            }
+          }
+        },
+        "404": {
+          "description": "Invitation is invalid.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Invalid survey invitation",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "410": {
+          "description": "Survey is inactive or outside its date window.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Gone",
+              "status": 410,
+              "detail": "Survey is no longer available",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "409": {
+          "description": "Single-response invitation was already completed.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "A response has already been completed for this invitation",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "502": {
+          "description": "Survey-service returned an incomplete definition.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Bad Gateway",
+              "status": 502,
+              "detail": "Survey service returned an invalid survey definition",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "503": {
+          "description": "Survey-service is unreachable or failed.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Survey service is unavailable",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/public/surveys/{token}/responses",
+      "operationId": "submitSurveyResponse",
+      "summary": "Submit answers",
+      "description": "Validate the survey definition again before storing answers. Include every required question exactly once. TEXT/TEXTAREA values must be strings (nonblank when required); SINGLE_CHOICE must be one exact configured string; MULTIPLE_CHOICE must be an array of unique configured strings (nonempty when required); RATING must be a finite JSON number within the inclusive min/max range (decimals allowed); YES_NO must be a JSON boolean. false and 0 are supplied values. Optional questions may be omitted; optional text/choice arrays may be empty. Null values, nested objects, duplicate question IDs, and unknown IDs are rejected with 400.\n\nAnonymous answers store no recipient identity/fingerprint. A separate keyed ledger prevents single-response duplicates atomically. Answers and completion notification commit in a MongoDB replica-set transaction. Completion notification failures do not turn a saved response into a failed submission: return success and retry the callback in the background. The message uses enabled custom thank-you text or the default. Multiple-response surveys allow separate submissions; automatic retries are not deduplicated for that policy. Disable repeated clicks while awaiting the result and treat success as final.",
+      "tag": "Public respondent workflow",
+      "requests": {
+        "allQuestionTypes": {
+          "answers": [
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440001",
+              "value": "ICT Support"
+            },
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440002",
+              "value": "Improve response time"
+            },
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440003",
+              "value": "ICT Support"
+            },
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440004",
+              "value": [
+                "ICT Support",
+                "Library"
+              ]
+            },
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440005",
+              "value": 4
+            },
+            {
+              "questionId": "550e8400-e29b-41d4-a716-446655440006",
+              "value": true
+            }
+          ]
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Answers durably saved; no response or recipient ID is returned.",
+          "examples": {
+            "success": {
+              "success": true,
+              "message": "Thank you for your feedback."
+            }
+          }
+        },
+        "404": {
+          "description": "Invitation is invalid.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Invalid survey invitation",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "410": {
+          "description": "Survey is inactive or outside its date window.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Gone",
+              "status": 410,
+              "detail": "Survey is no longer available",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "409": {
+          "description": "Already completed or duplicate submission won by another request.",
+          "examples": {
+            "duplicate": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "A response has already been submitted for this invitation",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "502": {
+          "description": "Survey-service returned an incomplete definition.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Bad Gateway",
+              "status": 502,
+              "detail": "Survey service returned an invalid survey definition",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "503": {
+          "description": "Upstream/database unavailable, transaction failure, missing/changed privacy key, or unmigrated legacy data.",
+          "examples": {
+            "upstream": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Survey service is unavailable",
+              "instance": "/api/v1/public/surveys"
+            },
+            "database": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Response storage is unavailable",
+              "instance": "/api/v1/public/surveys"
+            },
+            "privacyConfiguration": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Configure a stable SUBMISSION_FINGERPRINT_SECRET of at least 32 random bytes",
+              "instance": "/api/v1/public/surveys"
+            },
+            "migration": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Legacy responses must be migrated before accepting new submissions",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "400": {
+          "description": "Malformed JSON, missing/duplicate/unknown questions, wrong value types or invalid options/ranges.",
+          "examples": {
+            "missingRequired": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "All required questions must be answered",
+              "instance": "/api/v1/public/surveys"
+            },
+            "unknownQuestion": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Answer references an unknown question",
+              "instance": "/api/v1/public/surveys"
+            },
+            "duplicateQuestion": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Duplicate question answers are not allowed",
+              "instance": "/api/v1/public/surveys"
+            },
+            "wrongType": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "YES_NO answers must be boolean",
+              "instance": "/api/v1/public/surveys"
+            },
+            "invalidOption": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "SINGLE_CHOICE answer must match a configured option",
+              "instance": "/api/v1/public/surveys"
+            },
+            "ratingRange": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "RATING answer is outside the configured range",
+              "instance": "/api/v1/public/surveys"
+            },
+            "malformed": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Invalid JSON or answer request",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        },
+        "500": {
+          "description": "Unexpected server failure.",
+          "examples": {
+            "unexpected": {
+              "type": "about:blank",
+              "title": "Internal Server Error",
+              "status": 500,
+              "detail": "Unexpected response service error",
+              "instance": "/api/v1/public/surveys"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/actuator/health",
+      "operationId": "getHealth",
+      "summary": "Service health",
+      "description": "Health includes MongoDB connectivity. Details are hidden. A healthy database does not validate the survey-service URL, replica-set transaction readiness, or fingerprint secret; configuration/storage failures may still return 503 on submission.",
+      "tag": "Health",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Healthy.",
+          "examples": {
+            "healthy": {
+              "status": "UP"
+            }
+          }
+        },
+        "503": {
+          "description": "A required dependency is unavailable.",
+          "examples": {
+            "unhealthy": {
+              "status": "DOWN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/reports/surveys/{surveyId}/summary",
+      "operationId": "getSurveyReportSummary",
+      "summary": "getSurveyReportSummary",
+      "description": "Staff dashboard metadata and counts. Poll at refreshIntervalSeconds. Participation is completed invitations / total recipients. Counts across services are eventually consistent. Authentication deferred.",
+      "tag": "Survey reports",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Report snapshot. Cache-Control: no-store.",
+          "examples": {
+            "example": {
+              "surveyId": "survey-id",
+              "totalRecipients": 10,
+              "sent": 8,
+              "failed": 1,
+              "pendingDelivery": 1,
+              "completedInvitations": 6,
+              "pendingInvitations": 4,
+              "totalSubmissions": 6,
+              "participationPercentage": 60,
+              "resultsSuppressed": false,
+              "minimumResponses": 5,
+              "generatedAt": "2026-11-23T12:00:00Z",
+              "refreshIntervalSeconds": 15
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid report parameters",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 400,
+              "detail": "Invalid report parameters"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey or question not found",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 404,
+              "detail": "Survey or question not found"
+            }
+          }
+        },
+        "503": {
+          "description": "Reporting dependency unavailable",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 503,
+              "detail": "Reporting dependency unavailable"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/reports/surveys/{surveyId}/questions",
+      "operationId": "getSurveyQuestionReports",
+      "summary": "getSurveyQuestionReports",
+      "description": "Chart-ready aggregate results. Anonymous survey and optional-question thresholds suppress small results. Question percentages use answered submissions. Multiple choice may exceed 100% in total. No respondent identity or cross-question answer records.",
+      "tag": "Survey reports",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Report snapshot. Cache-Control: no-store.",
+          "examples": {
+            "example": {
+              "surveyId": "survey-id",
+              "resultsSuppressed": false,
+              "minimumResponses": 5,
+              "questions": [
+                {
+                  "questionId": "q1",
+                  "text": "Rate support",
+                  "type": "RATING",
+                  "order": 1,
+                  "resultsSuppressed": false,
+                  "answeredCount": 5,
+                  "skippedCount": 0,
+                  "distribution": [
+                    {
+                      "value": 4,
+                      "count": 5,
+                      "percentage": 100
+                    }
+                  ],
+                  "average": 4,
+                  "minimum": 4,
+                  "maximum": 4,
+                  "unrecognizedAnswerCount": 0
+                }
+              ],
+              "generatedAt": "2026-11-23T12:00:00Z",
+              "refreshIntervalSeconds": 15
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid report parameters",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 400,
+              "detail": "Invalid report parameters"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey or question not found",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 404,
+              "detail": "Survey or question not found"
+            }
+          }
+        },
+        "503": {
+          "description": "Reporting dependency unavailable",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 503,
+              "detail": "Reporting dependency unavailable"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/reports/surveys/{surveyId}/questions/{questionId}/answers",
+      "operationId": "getSurveyWrittenAnswers",
+      "summary": "getSurveyWrittenAnswers",
+      "description": "Paginated TEXT/TEXTAREA answers only. page >= 0, size 1\u2013100 (default 20). Suppressed anonymous results return an empty page and resultsSuppressed=true. No identities, response IDs or submission timestamps.",
+      "tag": "Survey reports",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Report snapshot. Cache-Control: no-store.",
+          "examples": {
+            "example": {
+              "surveyId": "survey-id",
+              "questionId": "q1",
+              "page": 0,
+              "size": 20,
+              "totalElements": 1,
+              "totalPages": 1,
+              "resultsSuppressed": false,
+              "answers": [
+                "Improve Wi-Fi"
+              ]
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid report parameters",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 400,
+              "detail": "Invalid report parameters"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey or question not found",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 404,
+              "detail": "Survey or question not found"
+            }
+          }
+        },
+        "503": {
+          "description": "Reporting dependency unavailable",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 503,
+              "detail": "Reporting dependency unavailable"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

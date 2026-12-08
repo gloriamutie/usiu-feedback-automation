@@ -1,0 +1,1589 @@
+{
+  "title": "USIU-Africa Survey Management API",
+  "description": "Survey-service (default port 8081). Staff-facing workflow: create \u2192 retain survey/question IDs \u2192 import recipients \u2192 publish \u2192 send invitations. Respondents use response-service on port 8082. No authentication/authorization is implemented yet; /internal is a routing convention, not an access-control boundary. All times are UTC ISO-8601. Dates use start-inclusive/end-exclusive access. APIs accept JSON except CSV multipart uploads. Development frontends on another origin need a same-origin proxy or separately configured CORS. Swagger examples are synthetic; replace IDs/tokens with values returned by your own workflow.",
+  "schemas": {
+    "SurveyRequest": {
+      "id": "Backend-generated identifier.",
+      "title": "Required nonblank survey title.",
+      "description": "Optional descriptive plain text; email rendering escapes HTML.",
+      "department": "Optional department label.",
+      "startDate": "Optional UTC instant. Start is inclusive; must not be after endDate.",
+      "endDate": "Optional UTC instant. End is exclusive; expired surveys cannot be published or accessed.",
+      "createdBy": "Unverified creation metadata. Accepted on create only; ignored on update.",
+      "status": "Backend-managed lifecycle. DRAFT \u2192 ACTIVE/SCHEDULED \u2192 CLOSED; no automatic scheduler or archive endpoint.",
+      "audienceSelection": "ALL or TARGETED; default TARGETED. Addresses must still be imported explicitly.",
+      "targetSource": "MANUAL or CSV; default MANUAL. SCHOOL/DEPARTMENT/PROGRAM are reserved and rejected.",
+      "createdAt": "Backend-managed UTC creation time.",
+      "updatedAt": "Backend-managed UTC last modification time.",
+      "questions": "Embedded question definitions. Empty is valid for draft; publication requires at least one."
+    },
+    "SurveyResponse": {
+      "id": "Backend-generated identifier.",
+      "title": "Required nonblank survey title.",
+      "description": "Optional descriptive plain text; email rendering escapes HTML.",
+      "department": "Optional department label.",
+      "startDate": "Optional UTC instant. Start is inclusive; must not be after endDate.",
+      "endDate": "Optional UTC instant. End is exclusive; expired surveys cannot be published or accessed.",
+      "createdBy": "Unverified creation metadata. Accepted on create only; ignored on update.",
+      "status": "Backend-managed lifecycle. DRAFT \u2192 ACTIVE/SCHEDULED \u2192 CLOSED; no automatic scheduler or archive endpoint.",
+      "audienceSelection": "ALL or TARGETED; default TARGETED. Addresses must still be imported explicitly.",
+      "targetSource": "MANUAL or CSV; default MANUAL. SCHOOL/DEPARTMENT/PROGRAM are reserved and rejected.",
+      "createdAt": "Backend-managed UTC creation time.",
+      "updatedAt": "Backend-managed UTC last modification time.",
+      "questions": "Embedded question definitions. Empty is valid for draft; publication requires at least one."
+    },
+    "QuestionRequest": {
+      "id": "Backend UUID. Omit on create/new draft questions; retain returned IDs for updates, always after publication.",
+      "text": "Required nonblank question text.",
+      "type": "Determines answer type and conditional configuration requirements.",
+      "required": "If true, a submission must contain a nonempty answer; false boolean and numeric zero are supplied values.",
+      "order": "Display order supplied by the survey author. Returned list order is preserved; use this field for intentional display sorting.",
+      "options": "Nonempty nonblank strings required for SINGLE_CHOICE/MULTIPLE_CHOICE. Submitted choices must match exactly, case-sensitive.",
+      "minRating": "Integer lower bound required for RATING, strictly less than maxRating; answer bound is inclusive.",
+      "maxRating": "Integer upper bound required for RATING; answer bound is inclusive."
+    },
+    "QuestionResponse": {
+      "id": "Backend UUID. Omit on create/new draft questions; retain returned IDs for updates, always after publication.",
+      "text": "Required nonblank question text.",
+      "type": "Determines answer type and conditional configuration requirements.",
+      "required": "If true, a submission must contain a nonempty answer; false boolean and numeric zero are supplied values.",
+      "order": "Display order supplied by the survey author. Returned list order is preserved; use this field for intentional display sorting.",
+      "options": "Nonempty nonblank strings required for SINGLE_CHOICE/MULTIPLE_CHOICE. Submitted choices must match exactly, case-sensitive.",
+      "minRating": "Integer lower bound required for RATING, strictly less than maxRating; answer bound is inclusive.",
+      "maxRating": "Integer upper bound required for RATING; answer bound is inclusive."
+    },
+    "SurveySettingsDto": {
+      "anonymous": "For anonymous surveys, final answer documents contain no recipient identity/fingerprint. Default false. See PRIVACY.md for timing/free-text limits.",
+      "allowMultipleResponses": "False prevents a second response per invitation. Default false.",
+      "showThankYouMessage": "Use the configured nonblank thankYouMessage when true; otherwise return the default thank-you text. Default false.",
+      "thankYouMessage": "Optional custom acknowledgement text."
+    },
+    "RecipientImportRequest": {
+      "emails": "Required array, maximum 10000 entries. Whitespace-only entries ignored; null/malformed entries reject input. Entire address normalized to lowercase."
+    },
+    "RecipientImportResponse": {
+      "added": "New recipient documents inserted.",
+      "duplicates": "Repeated input and already existing survey/email pairs skipped.",
+      "ignoredBlank": "Whitespace-only entries/rows skipped.",
+      "recipients": "DTOs for new recipients only; contains staff-facing email, never raw tokens or hashes."
+    },
+    "InvitationSendResponse": {
+      "sent": "SMTP calls accepted and marked SENT.",
+      "failed": "Mail preparation/SMTP failures marked FAILED; batch processing continues.",
+      "skipped": "Recipients claimed or completed concurrently; not sent by this request."
+    }
+  },
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys",
+      "operationId": "createSurvey",
+      "summary": "Create a draft survey",
+      "description": "Title is mandatory. Drafts may have no questions. Question IDs must be omitted on creation; UUIDs and creation/update timestamps are backend-generated. RATING requires minRating < maxRating; both CHOICE types require nonempty, nonblank options. startDate must not be after endDate; dates are ISO-8601 UTC instants. Only MANUAL and CSV sources are implemented; SCHOOL/DEPARTMENT/PROGRAM are reserved. ALL marks intended audience scope and does not expand a directory. Settings omitted means all flags false; audience defaults TARGETED/MANUAL. createdBy is unverified caller metadata, not authentication.",
+      "tag": "Survey management",
+      "requests": {
+        "completeSurvey": {
+          "title": "Student services feedback",
+          "description": "Help us improve campus services.",
+          "department": "Student Affairs",
+          "questions": [
+            {
+              "text": "Department or team",
+              "type": "TEXT",
+              "required": true,
+              "order": 1,
+              "options": []
+            },
+            {
+              "text": "How can we improve?",
+              "type": "TEXTAREA",
+              "required": true,
+              "order": 2,
+              "options": []
+            },
+            {
+              "text": "Service used",
+              "type": "SINGLE_CHOICE",
+              "required": true,
+              "order": 3,
+              "options": [
+                "ICT Support",
+                "Library",
+                "Finance"
+              ]
+            },
+            {
+              "text": "Services to improve",
+              "type": "MULTIPLE_CHOICE",
+              "required": true,
+              "order": 4,
+              "options": [
+                "ICT Support",
+                "Library",
+                "Finance"
+              ]
+            },
+            {
+              "text": "Overall satisfaction",
+              "type": "RATING",
+              "required": true,
+              "order": 5,
+              "options": [],
+              "minRating": 1,
+              "maxRating": 5
+            },
+            {
+              "text": "Would you recommend this service?",
+              "type": "YES_NO",
+              "required": true,
+              "order": 6,
+              "options": []
+            }
+          ],
+          "settings": {
+            "anonymous": true,
+            "allowMultipleResponses": false,
+            "showThankYouMessage": true,
+            "thankYouMessage": "Thank you for your feedback."
+          },
+          "startDate": null,
+          "endDate": null,
+          "createdBy": "staff-reference",
+          "audienceSelection": "TARGETED",
+          "targetSource": "MANUAL"
+        },
+        "emptyDraft": {
+          "title": "Draft to complete later"
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "Survey created. Save its id and the returned question UUIDs; Location identifies its GET path.",
+          "examples": {
+            "draft": {
+              "id": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "department": "Student Affairs",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "startDate": null,
+              "endDate": null,
+              "createdBy": "staff-reference",
+              "audienceSelection": "TARGETED",
+              "targetSource": "MANUAL",
+              "status": "DRAFT",
+              "createdAt": "2026-11-08T12:00:00Z",
+              "updatedAt": "2026-11-08T12:00:00Z"
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid title, questions, dates, source, or JSON.",
+          "examples": {
+            "missingTitle": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "title: must not be blank",
+              "instance": "/api/v1/surveys"
+            },
+            "ratingBounds": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "RATING questions require minRating < maxRating",
+              "instance": "/api/v1/surveys"
+            },
+            "invalidDates": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "startDate cannot be after endDate",
+              "instance": "/api/v1/surveys"
+            },
+            "unsupportedSource": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Only MANUAL and CSV target sources are implemented",
+              "instance": "/api/v1/surveys"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/surveys",
+      "operationId": "listSurveys",
+      "summary": "List surveys",
+      "description": "Returns an unpaginated JSON array. An empty collection returns []. Management metadata is for staff-facing screens; public respondents use response-service instead.",
+      "tag": "Survey management",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "All surveys.",
+          "examples": {
+            "surveys": [
+              {
+                "id": "507f1f77bcf86cd799439011",
+                "title": "Student services feedback",
+                "description": "Help us improve campus services.",
+                "department": "Student Affairs",
+                "questions": [
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440001",
+                    "text": "Department or team",
+                    "type": "TEXT",
+                    "required": true,
+                    "order": 1,
+                    "options": [],
+                    "minRating": null,
+                    "maxRating": null
+                  },
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440002",
+                    "text": "How can we improve?",
+                    "type": "TEXTAREA",
+                    "required": true,
+                    "order": 2,
+                    "options": [],
+                    "minRating": null,
+                    "maxRating": null
+                  },
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440003",
+                    "text": "Service used",
+                    "type": "SINGLE_CHOICE",
+                    "required": true,
+                    "order": 3,
+                    "options": [
+                      "ICT Support",
+                      "Library",
+                      "Finance"
+                    ],
+                    "minRating": null,
+                    "maxRating": null
+                  },
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440004",
+                    "text": "Services to improve",
+                    "type": "MULTIPLE_CHOICE",
+                    "required": true,
+                    "order": 4,
+                    "options": [
+                      "ICT Support",
+                      "Library",
+                      "Finance"
+                    ],
+                    "minRating": null,
+                    "maxRating": null
+                  },
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440005",
+                    "text": "Overall satisfaction",
+                    "type": "RATING",
+                    "required": true,
+                    "order": 5,
+                    "options": [],
+                    "minRating": 1,
+                    "maxRating": 5
+                  },
+                  {
+                    "id": "550e8400-e29b-41d4-a716-446655440006",
+                    "text": "Would you recommend this service?",
+                    "type": "YES_NO",
+                    "required": true,
+                    "order": 6,
+                    "options": [],
+                    "minRating": null,
+                    "maxRating": null
+                  }
+                ],
+                "settings": {
+                  "anonymous": true,
+                  "allowMultipleResponses": false,
+                  "showThankYouMessage": true,
+                  "thankYouMessage": "Thank you for your feedback."
+                },
+                "startDate": null,
+                "endDate": null,
+                "createdBy": "staff-reference",
+                "audienceSelection": "TARGETED",
+                "targetSource": "MANUAL",
+                "status": "DRAFT",
+                "createdAt": "2026-11-08T12:00:00Z",
+                "updatedAt": "2026-11-08T12:00:00Z"
+              }
+            ],
+            "empty": []
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/surveys/{surveyId}",
+      "operationId": "getSurvey",
+      "summary": "Retrieve a survey",
+      "description": "Retrieve the current DTO and retain backend-generated question IDs for editing.",
+      "tag": "Survey management",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Survey DTO.",
+          "examples": {
+            "survey": {
+              "id": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "department": "Student Affairs",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "startDate": null,
+              "endDate": null,
+              "createdBy": "staff-reference",
+              "audienceSelection": "TARGETED",
+              "targetSource": "MANUAL",
+              "status": "DRAFT",
+              "createdAt": "2026-11-08T12:00:00Z",
+              "updatedAt": "2026-11-08T12:00:00Z"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "missing": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey not found: 507f1f77bcf86cd799439011",
+              "instance": "/api/v1/surveys/{surveyId}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/surveys/{surveyId}",
+      "operationId": "updateSurvey",
+      "summary": "Replace editable survey content",
+      "description": "Full replacement, not PATCH. Omitted questions become []; omitted settings reset all flags to false; omitted audience fields reset to TARGETED/MANUAL. createdBy, status, survey ID, and timestamps cannot be changed by this request. Reuse existing question IDs; only new draft questions may omit an ID. After publication retain exactly the entire original ID set, including after closure; text/order may change. Title is mandatory. Drafts may have no questions. Question IDs must be omitted on creation; UUIDs and creation/update timestamps are backend-generated. RATING requires minRating < maxRating; both CHOICE types require nonempty, nonblank options. startDate must not be after endDate; dates are ISO-8601 UTC instants. Only MANUAL and CSV sources are implemented; SCHOOL/DEPARTMENT/PROGRAM are reserved. ALL marks intended audience scope and does not expand a directory. Settings omitted means all flags false; audience defaults TARGETED/MANUAL. createdBy is unverified caller metadata, not authentication.",
+      "tag": "Survey management",
+      "requests": {
+        "replacement": {
+          "title": "Student services feedback",
+          "description": "Help us improve campus services.",
+          "department": "Student Affairs",
+          "questions": [
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440001",
+              "text": "Department or team",
+              "type": "TEXT",
+              "required": true,
+              "order": 1,
+              "options": [],
+              "minRating": null,
+              "maxRating": null
+            },
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440002",
+              "text": "How can we improve?",
+              "type": "TEXTAREA",
+              "required": true,
+              "order": 2,
+              "options": [],
+              "minRating": null,
+              "maxRating": null
+            },
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440003",
+              "text": "Service used",
+              "type": "SINGLE_CHOICE",
+              "required": true,
+              "order": 3,
+              "options": [
+                "ICT Support",
+                "Library",
+                "Finance"
+              ],
+              "minRating": null,
+              "maxRating": null
+            },
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440004",
+              "text": "Services to improve",
+              "type": "MULTIPLE_CHOICE",
+              "required": true,
+              "order": 4,
+              "options": [
+                "ICT Support",
+                "Library",
+                "Finance"
+              ],
+              "minRating": null,
+              "maxRating": null
+            },
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440005",
+              "text": "Overall satisfaction",
+              "type": "RATING",
+              "required": true,
+              "order": 5,
+              "options": [],
+              "minRating": 1,
+              "maxRating": 5
+            },
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440006",
+              "text": "Would you recommend this service?",
+              "type": "YES_NO",
+              "required": true,
+              "order": 6,
+              "options": [],
+              "minRating": null,
+              "maxRating": null
+            }
+          ],
+          "settings": {
+            "anonymous": true,
+            "allowMultipleResponses": false,
+            "showThankYouMessage": true,
+            "thankYouMessage": "Thank you for your feedback."
+          },
+          "startDate": null,
+          "endDate": null,
+          "audienceSelection": "TARGETED",
+          "targetSource": "MANUAL"
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Survey DTO.",
+          "examples": {
+            "survey": {
+              "id": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "department": "Student Affairs",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "startDate": null,
+              "endDate": null,
+              "createdBy": "staff-reference",
+              "audienceSelection": "TARGETED",
+              "targetSource": "MANUAL",
+              "status": "DRAFT",
+              "createdAt": "2026-11-08T12:00:00Z",
+              "updatedAt": "2026-11-08T12:00:00Z"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "missing": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey not found: 507f1f77bcf86cd799439011",
+              "instance": "/api/v1/surveys/{surveyId}"
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid request.",
+          "examples": {
+            "duplicateIds": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Question IDs must be unique",
+              "instance": "/api/v1/surveys/{surveyId}"
+            },
+            "unknownId": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Question IDs are generated by the backend; unknown ID: client-generated-id",
+              "instance": "/api/v1/surveys/{surveyId}"
+            }
+          }
+        },
+        "409": {
+          "description": "Published question IDs changed or a concurrent write occurred.",
+          "examples": {
+            "immutableIds": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Questions cannot be added, removed, or assigned new IDs after publishing",
+              "instance": "/api/v1/surveys/{surveyId}"
+            },
+            "concurrentEdit": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Survey changed concurrently; retrieve the current survey and retry",
+              "instance": "/api/v1/surveys/{surveyId}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/surveys/{surveyId}",
+      "operationId": "deleteSurvey",
+      "summary": "Permanently delete a survey",
+      "description": "Deletes in any status. No response body. This endpoint deletes only the survey document; associated access tokens then fail validation.",
+      "tag": "Survey management",
+      "requests": {},
+      "responses": {
+        "204": {
+          "description": "Deleted; empty body.",
+          "examples": {}
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "missing": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey not found: 507f1f77bcf86cd799439011",
+              "instance": "/api/v1/surveys/{surveyId}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys/{surveyId}/publish",
+      "operationId": "publishSurvey",
+      "summary": "Publish survey",
+      "description": "Only DRAFT may publish and at least one question is required. A future startDate produces SCHEDULED; otherwise ACTIVE. An endDate at/before now is rejected. Automatic activation at a scheduled start is not implemented. Publication does not send emails; call /send separately.",
+      "tag": "Survey management",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Updated survey status.",
+          "examples": {
+            "survey": {
+              "id": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "department": "Student Affairs",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "startDate": null,
+              "endDate": null,
+              "createdBy": "staff-reference",
+              "audienceSelection": "TARGETED",
+              "targetSource": "MANUAL",
+              "status": "ACTIVE",
+              "createdAt": "2026-11-08T12:00:00Z",
+              "updatedAt": "2026-11-08T12:00:00Z"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey does not exist.",
+              "instance": "/api/v1/surveys/{surveyId}/publish"
+            }
+          }
+        },
+        "409": {
+          "description": "Lifecycle transition is not allowed, or concurrent update.",
+          "examples": {
+            "transition": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Only draft surveys can be published",
+              "instance": "/api/v1/surveys/{surveyId}/publish"
+            }
+          }
+        },
+        "400": {
+          "description": "Survey cannot be published.",
+          "examples": {
+            "noQuestions": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "A survey must contain at least one question before publishing",
+              "instance": "/api/v1/surveys/{surveyId}/publish"
+            },
+            "expired": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "A survey whose endDate has passed cannot be published",
+              "instance": "/api/v1/surveys/{surveyId}/publish"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys/{surveyId}/close",
+      "operationId": "closeSurvey",
+      "summary": "Close survey",
+      "description": "Only ACTIVE or SCHEDULED may close. Closed surveys cannot be reopened through this API. Their invitation access becomes 410.",
+      "tag": "Survey management",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Updated survey status.",
+          "examples": {
+            "survey": {
+              "id": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "department": "Student Affairs",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "startDate": null,
+              "endDate": null,
+              "createdBy": "staff-reference",
+              "audienceSelection": "TARGETED",
+              "targetSource": "MANUAL",
+              "status": "CLOSED",
+              "createdAt": "2026-11-08T12:00:00Z",
+              "updatedAt": "2026-11-08T12:00:00Z"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey does not exist.",
+              "instance": "/api/v1/surveys/{surveyId}/close"
+            }
+          }
+        },
+        "409": {
+          "description": "Lifecycle transition is not allowed, or concurrent update.",
+          "examples": {
+            "transition": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Only active or scheduled surveys can be closed",
+              "instance": "/api/v1/surveys/{surveyId}/close"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys/{surveyId}/recipients",
+      "operationId": "importManualRecipients",
+      "summary": "Import recipient email addresses",
+      "description": "Requires an existing survey. Trim and lowercase entire email addresses, skip blanks, deduplicate within input and against the survey/email unique index. Maximum 10,000 entries. All rows are validated before any insert; malformed emails reject the input with 400. Null entries are invalid. Existing recipients keep their token and statuses. Returns DTOs for NEW recipients only; tokens and hashes are never returned. Imports do not change the survey audience configuration.",
+      "tag": "Recipients",
+      "requests": {
+        "emails": {
+          "emails": [
+            "student1@usiu.ac.ke",
+            " STUDENT1@USIU.AC.KE ",
+            ""
+          ]
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Import summary; repeated imports are safe.",
+          "examples": {
+            "imported": {
+              "added": 1,
+              "duplicates": 1,
+              "ignoredBlank": 1,
+              "recipients": [
+                {
+                  "id": "507f191e810c19729de860ea",
+                  "surveyId": "507f1f77bcf86cd799439011",
+                  "email": "student1@usiu.ac.ke",
+                  "deliveryStatus": "PENDING",
+                  "responseStatus": "PENDING",
+                  "sentAt": null,
+                  "respondedAt": null,
+                  "createdAt": "2026-11-08T12:00:00Z"
+                }
+              ]
+            },
+            "noChanges": {
+              "added": 0,
+              "duplicates": 2,
+              "ignoredBlank": 0,
+              "recipients": []
+            }
+          }
+        },
+        "400": {
+          "description": "Missing email list, null/malformed email, or size limit violation.",
+          "examples": {
+            "email": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Invalid email address at entry 2",
+              "instance": "/api/v1/surveys/{surveyId}/recipients"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey does not exist.",
+              "instance": "/api/v1/surveys/{surveyId}/recipients"
+            }
+          }
+        },
+        "409": {
+          "description": "Could not allocate a unique token after collision retries.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Could not allocate a unique token after collision retries.",
+              "instance": "/api/v1/surveys/{surveyId}/recipients"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys/{surveyId}/recipients/upload",
+      "operationId": "uploadRecipientsCsv",
+      "summary": "Import recipients from a CSV file",
+      "description": "Requires an existing survey. Trim and lowercase entire email addresses, skip blanks, deduplicate within input and against the survey/email unique index. Maximum 10,000 entries. All rows are validated before any insert; malformed emails reject the input with 400. Null entries are invalid. Existing recipients keep their token and statuses. Returns DTOs for NEW recipients only; tokens and hashes are never returned. Imports do not change the survey audience configuration.\n\nSend multipart/form-data field **file**. UTF-8 CSV must have exactly one column named `email`; quoted fields, BOM, CRLF/LF, and blank rows are supported. A header-only file is a no-op. File limit: 1 MB; total multipart request: 2 MB. Example file:\n```csv\nemail\nstudent1@usiu.ac.ke\nstudent2@usiu.ac.ke\n```",
+      "tag": "Recipients",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Import summary.",
+          "examples": {
+            "imported": {
+              "added": 1,
+              "duplicates": 1,
+              "ignoredBlank": 1,
+              "recipients": [
+                {
+                  "id": "507f191e810c19729de860ea",
+                  "surveyId": "507f1f77bcf86cd799439011",
+                  "email": "student1@usiu.ac.ke",
+                  "deliveryStatus": "PENDING",
+                  "responseStatus": "PENDING",
+                  "sentAt": null,
+                  "respondedAt": null,
+                  "createdAt": "2026-11-08T12:00:00Z"
+                }
+              ]
+            }
+          }
+        },
+        "400": {
+          "description": "Missing/empty file, malformed CSV/UTF-8, unexpected columns, invalid email, or >10,000 rows.",
+          "examples": {
+            "missingFile": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "Multipart field file is required",
+              "instance": "/api/v1/surveys/{surveyId}/recipients/upload"
+            },
+            "badHeader": {
+              "type": "about:blank",
+              "title": "Bad Request",
+              "status": 400,
+              "detail": "CSV must contain exactly one column named email",
+              "instance": "/api/v1/surveys/{surveyId}/recipients/upload"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey does not exist.",
+              "instance": "/api/v1/surveys/{surveyId}/recipients/upload"
+            }
+          }
+        },
+        "413": {
+          "description": "File or total multipart request exceeds configured size.",
+          "examples": {
+            "size": {
+              "type": "about:blank",
+              "title": "Content Too Large",
+              "status": 413,
+              "detail": "CSV upload exceeds the configured size limit",
+              "instance": "/api/v1/surveys/{surveyId}/recipients/upload"
+            }
+          }
+        },
+        "415": {
+          "description": "Request must use multipart/form-data.",
+          "examples": {
+            "error": {
+              "timestamp": "2026-11-08T12:00:00Z",
+              "status": 415,
+              "error": "Unsupported Media Type",
+              "path": "/api/v1/surveys/507f1f77bcf86cd799439011/recipients/upload"
+            }
+          },
+          "mediaType": "application/json"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/surveys/{surveyId}/send",
+      "operationId": "sendInvitations",
+      "summary": "Send invitations to pending recipients",
+      "description": "Synchronous batch; no request body. Survey must be ACTIVE, startDate <= now and endDate > now when set. Only PENDING recipients are selected; SENT and FAILED are not retried. SMTP failures mark that recipient FAILED and continue. Success marks SENT/sentAt. A fresh raw token is used only in the email and only its hash is persisted before sending. Concurrently claimed recipients are skipped. Configure MAIL_HOST/PORT/USERNAME/PASSWORD/FROM and SURVEY_FRONTEND_BASE_URL. A saved delivery result is distinct from confirmed mailbox delivery. Interrupted database/SMTP attempts require reconciliation; do not automatically resend all recipients.",
+      "tag": "Invitations",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Batch counts; failed > 0 still returns 200. Display partial delivery clearly.",
+          "examples": {
+            "sent": {
+              "sent": 2,
+              "failed": 1,
+              "skipped": 0
+            },
+            "none": {
+              "sent": 0,
+              "failed": 0,
+              "skipped": 0
+            }
+          }
+        },
+        "404": {
+          "description": "Survey does not exist.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Survey does not exist.",
+              "instance": "/api/v1/surveys/{surveyId}/send"
+            }
+          }
+        },
+        "409": {
+          "description": "Survey is not eligible or token allocation failed.",
+          "examples": {
+            "notActive": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "Only active surveys within their configured dates may be sent",
+              "instance": "/api/v1/surveys/{surveyId}/send"
+            }
+          }
+        },
+        "503": {
+          "description": "Invitation sender/frontend configuration is missing or invalid.",
+          "examples": {
+            "configuration": {
+              "type": "about:blank",
+              "title": "Service Unavailable",
+              "status": 503,
+              "detail": "Configure a valid MAIL_FROM and HTTP(S) SURVEY_FRONTEND_BASE_URL before sending invitations",
+              "instance": "/api/v1/surveys/{surveyId}/send"
+            }
+          }
+        },
+        "500": {
+          "description": "Unexpected storage or delivery-state failure; reconcile before retrying.",
+          "examples": {
+            "error": {
+              "timestamp": "2026-11-08T12:00:00Z",
+              "status": 500,
+              "error": "Internal Server Error",
+              "path": "/api/v1/surveys/507f1f77bcf86cd799439011/send"
+            }
+          },
+          "mediaType": "application/json"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/internal/v1/survey-access/{token}",
+      "operationId": "validateInvitationAccess",
+      "summary": "INTERNAL: validate invitation token",
+      "description": "Service-to-service contract for response-service, not a frontend endpoint. Hashes the raw token with SHA-256 and returns only survey/recipient IDs, title, description, questions, and settings. No recipient email, hash, or creator metadata. ACTIVE is required; startDate is inclusive, endDate exclusive. COMPLETED is allowed only when allowMultipleResponses=true. No mutation/reservation occurs. Cache-Control: no-store.",
+      "tag": "Internal service contracts",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Minimal internal survey definition.",
+          "examples": {
+            "access": {
+              "surveyId": "507f1f77bcf86cd799439011",
+              "title": "Student services feedback",
+              "description": "Help us improve campus services.",
+              "questions": [
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "text": "Department or team",
+                  "type": "TEXT",
+                  "required": true,
+                  "order": 1,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440002",
+                  "text": "How can we improve?",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "order": 2,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440003",
+                  "text": "Service used",
+                  "type": "SINGLE_CHOICE",
+                  "required": true,
+                  "order": 3,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440004",
+                  "text": "Services to improve",
+                  "type": "MULTIPLE_CHOICE",
+                  "required": true,
+                  "order": 4,
+                  "options": [
+                    "ICT Support",
+                    "Library",
+                    "Finance"
+                  ],
+                  "minRating": null,
+                  "maxRating": null
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440005",
+                  "text": "Overall satisfaction",
+                  "type": "RATING",
+                  "required": true,
+                  "order": 5,
+                  "options": [],
+                  "minRating": 1,
+                  "maxRating": 5
+                },
+                {
+                  "id": "550e8400-e29b-41d4-a716-446655440006",
+                  "text": "Would you recommend this service?",
+                  "type": "YES_NO",
+                  "required": true,
+                  "order": 6,
+                  "options": [],
+                  "minRating": null,
+                  "maxRating": null
+                }
+              ],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thank you for your feedback."
+              },
+              "recipientId": "507f191e810c19729de860ea"
+            }
+          }
+        },
+        "404": {
+          "description": "Unknown token or deleted associated survey.",
+          "examples": {
+            "invalid": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Invalid survey access token",
+              "instance": "/internal/v1/survey-access"
+            }
+          }
+        },
+        "410": {
+          "description": "Inactive survey, future start, or elapsed end date.",
+          "examples": {
+            "unavailable": {
+              "type": "about:blank",
+              "title": "Gone",
+              "status": 410,
+              "detail": "Survey is not active or is outside its response period",
+              "instance": "/internal/v1/survey-access"
+            }
+          }
+        },
+        "409": {
+          "description": "Single-response invitation is already completed.",
+          "examples": {
+            "completed": {
+              "type": "about:blank",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "A response has already been completed for this invitation",
+              "instance": "/internal/v1/survey-access"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/internal/v1/recipients/{recipientId}/completed",
+      "operationId": "completeRecipient",
+      "summary": "INTERNAL: acknowledge completed response",
+      "description": "Legacy/compatibility callback using the internal recipient ID. Called only AFTER answers are durably stored. No request body. First call sets COMPLETED/respondedAt; repeated calls return 204 without changing the first timestamp. The survey may have closed since validation. Frontends must not call this directly.",
+      "tag": "Internal service contracts",
+      "requests": {},
+      "responses": {
+        "204": {
+          "description": "Completion recorded or already complete; empty body.",
+          "examples": {}
+        },
+        "404": {
+          "description": "Unknown recipient or invalid/unknown fingerprint.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Unknown recipient or invalid/unknown fingerprint.",
+              "instance": "/internal/v1/recipients/{recipientId}/completed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/internal/v1/survey-access-fingerprints/{fingerprint}/completed",
+      "operationId": "completeInvitationFingerprint",
+      "summary": "INTERNAL: acknowledge completed response",
+      "description": "Preferred callback using the lowercase 64-character SHA-256 fingerprint of the raw token, allowing response-service to avoid retaining recipient identity. Called only AFTER answers are durably stored. No request body. First call sets COMPLETED/respondedAt; repeated calls return 204 without changing the first timestamp. The survey may have closed since validation. Frontends must not call this directly.",
+      "tag": "Internal service contracts",
+      "requests": {},
+      "responses": {
+        "204": {
+          "description": "Completion recorded or already complete; empty body.",
+          "examples": {}
+        },
+        "404": {
+          "description": "Unknown recipient or invalid/unknown fingerprint.",
+          "examples": {
+            "error": {
+              "type": "about:blank",
+              "title": "Not Found",
+              "status": 404,
+              "detail": "Unknown recipient or invalid/unknown fingerprint.",
+              "instance": "/internal/v1/survey-access-fingerprints/{fingerprint}/completed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/actuator/health",
+      "operationId": "getHealth",
+      "summary": "Service health",
+      "description": "Health includes MongoDB connectivity. Details are hidden. SMTP health is disabled in survey-service; this endpoint does not send mail.",
+      "tag": "Health",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Healthy.",
+          "examples": {
+            "healthy": {
+              "status": "UP"
+            }
+          }
+        },
+        "503": {
+          "description": "A required dependency is unavailable.",
+          "examples": {
+            "unhealthy": {
+              "status": "DOWN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/internal/v1/surveys/{surveyId}/report-metadata",
+      "operationId": "getSurveyReportMetadata",
+      "summary": "getSurveyReportMetadata",
+      "description": "Internal response-service reporting contract. Survey definition and aggregate invitation counts only; no recipient emails, IDs, tokens, creator, or Mongo internals. Available for closed surveys too.",
+      "tag": "Internal reporting",
+      "requests": {},
+      "responses": {
+        "200": {
+          "description": "Report snapshot. Cache-Control: no-store.",
+          "examples": {
+            "example": {
+              "surveyId": "survey-id",
+              "title": "Survey",
+              "status": "CLOSED",
+              "questions": [],
+              "settings": {
+                "anonymous": true,
+                "allowMultipleResponses": false,
+                "showThankYouMessage": true,
+                "thankYouMessage": "Thanks"
+              },
+              "totalRecipients": 10,
+              "sent": 8,
+              "failed": 1,
+              "pendingDelivery": 1,
+              "completedInvitations": 6
+            }
+          }
+        },
+        "400": {
+          "description": "Invalid report parameters",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 400,
+              "detail": "Invalid report parameters"
+            }
+          }
+        },
+        "404": {
+          "description": "Survey or question not found",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 404,
+              "detail": "Survey or question not found"
+            }
+          }
+        },
+        "503": {
+          "description": "Reporting dependency unavailable",
+          "examples": {
+            "example": {
+              "type": "about:blank",
+              "status": 503,
+              "detail": "Reporting dependency unavailable"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
